@@ -1,184 +1,218 @@
-"""Ar/CF4 kinetic (fitted, effective) model of ScintillationModel_RareGasMixtures, on Garfield files.
+"""Kinetic models = folders ``models/<mixture>/<version>/`` with a ``model.toml``.
 
-Reproduces src/scintillation/models/ar_cf4.py and ar_cf4_ir.py of that repository, with no
-isobutane (CF3* survival = 1), its fitted parameters (data/parameters/ArCF4/) and the
-"ocw_optimum" recipes of its config/ocw.csv. Units: K in ns^-1 bar^-1, tau in ns, n = pressure in bar.
+model.toml declares the population rules (hLevels -> populations), the physics blocks
+(``[components.*]``, see kinetic/components.py) with their parameter files, the output
+``[channels]`` (label + spectral shape), the ``[windows]`` and the figure settings.
 
-Populations follow its config/population_groups.csv (ArCF4 rules): substring match with collapsed
-spaces, half-open energy intervals. Normalisation "pre_ne": populations / ne (mean electrons per
-primary), PCHIP in the CF4 fraction f between files of a series, and Y = raw * 15 / (Nnorm * npe).
-Since ne * npe = neTotal, Y is photons per avalanche electron, the unit of the cascade outputs.
-At a simulated concentration the interpolation returns the file itself, so a single file can be
-predicted on its own.
+Pipeline for one Garfield file (``predict``): populations per avalanche electron
+P = counts / n_electrons, evaluated at the file's composition and pressure. Between files of a
+series (``interpolate``) the reference "pre_ne" recipe is used: populations / ne and npe are
+PCHIP-interpolated in the additive fraction, then P = (populations / ne) / npe.
 """
 
+from dataclasses import dataclass, field, replace
+from functools import lru_cache
+import math
 from pathlib import Path
 import re
+import tomllib
 
 import numpy as np
 import pandas as pd
 import uproot
 
+from . import components
 from .garfield import read_hlevels
-from .paths import PARAMETERS
+from .paths import MODELS
 
-ENERGY_X_RAY_CF4 = 15.0
-TAU_3RD, THIRD_CONTINUUM = 5.02, 0.4866
-IR_LINES = {"696": 696.0, "727": 727.0, "750": 750.0, "763": 763.0, "772": 772.0}
+DEFAULT = "ArCF4/v1"
+_erf = np.frompyfunc(math.erf, 1, 1)
 
-# (output, token, gas, low, high) — config/population_groups.csv, mixture ArCF4
-POPULATION_RULES = [
-    ("CF4", "ION CF3 +", "CF4", 15.0, 100.0),
-    ("CF3", "NEUTRAL DISS", "CF4", 12.9, 100.0),
-    ("Ar_dbleStar", "EXC", "Ar", 12.0, 100.0),
-    ("Ar_3rd", "CHARGE STATE =", "Ar", 40.0, 100.0),
-    ("Ar_696", "EXC", "Ar", 13.32, 23.32),
-    ("Ar_727", "EXC", "Ar", 13.32, 23.32),
-    ("Ar_750", "EXC", "Ar", 13.47, 23.47),
-    ("Ar_763", "EXC", "Ar", 13.17, 23.17),
-    ("Ar_772", "EXC", "Ar", 13.32, 23.32),
-]
-POPULATIONS = [rule[0] for rule in POPULATION_RULES]
 
-# config/ocw.csv, optimum column: parameter -> (factor, add); clipped to [0, 1]
-OCW_VISIBLE = {"P_CF3_vis_dir": (0.8, 0), "P_Ar_dbleStar": (1.5, 0), "P_CF4_dir": (0.5, 0), "P_CF3_uv_dir": (1.0, 0.25)}
-OCW_UV = {"P_CF3_vis_dir": (0.8, 0), "P_Ar_dbleStar": (1.5, 0), "P_CF4_dir": (0.11, 0), "P_CF3_uv_dir": (1.0, 0.25)}
-OCW_IR_FACTOR = 2.0
+def available_models():
+    return sorted(path.parent.relative_to(MODELS).as_posix() for path in MODELS.glob("*/*/model.toml"))
 
-# Spectral shapes (guide §5): (centre nm, sigma nm, weight)
-SHAPES = {
-    "VIS": [(630.0, 40.0, 1.0)],
-    "CF3_UV": [(260.0, 25.0, 1.0)],
-    "CF4_plus": [(235.0, 17.0, 0.55), (290.0, 17.0, 0.75), (364.0, 50.0, 0.35)],
-    "Ar_3rd": [(c, 30.0, 1.0) for c in (176.0, 188.0, 199.0, 212.0, 225.0, 245.0)],
-}
-SERIES_RE = re.compile(r"^(?P<detector>[a-z]+)_(?P<pressure>\d+(?:\.\d+)?(?:mbar|bar))$")
-# Output channels (name, label) and windows (name, label, min, max, channels) of the ROOT files;
-# window names are the same as in ScintillationCascade, so both outputs compare directly.
-CHANNELS = [
-    ("VIS_direct", "CF3* visible (630 nm), direct e- impact CF3"),
-    ("VIS_ar", "CF3* visible (630 nm), from Ar** transfer"),
-    ("CF3_UV", "CF3* UV (260 nm)"),
-    ("CF4_plus", "CF4+* (235/290/364 nm)"),
-    ("Ar_3rd", "Ar third continuum"),
-    *((f"IR_{line}", f"Ar {line} nm line") for line in IR_LINES),
-]
-WINDOWS = [
-    ("UV_200-400nm", "UV 200-400 nm", 200.0, 400.0, ["CF3_UV", "CF4_plus", "Ar_3rd"]),
-    ("VIS_400-800nm", "Visible 400-800 nm (CF3* + Ar IR lines)", 400.0, 800.0,
-     ["VIS_direct", "VIS_ar", *(f"IR_{line}" for line in IR_LINES)]),
-    ("IR_lines", "Ar lines at 696/727/750/763/772 nm", np.nan, np.nan, [f"IR_{line}" for line in IR_LINES]),
-]
+
+@lru_cache(maxsize=None)
+def load_model(name=DEFAULT):
+    return name if isinstance(name, Model) else Model(name)
 
 
 def _collapse(text):
     return re.sub(r"\s+", " ", str(text)).strip().lower()
 
 
-def load_parameters(name, mixture="ArCF4"):
-    table = pd.read_csv(PARAMETERS / mixture / f"{name}.csv")
-    return dict(zip(table.name, table.value.astype(float)))
+class Model:
+    def __init__(self, name=DEFAULT):
+        folder = Path(name) if Path(name).is_dir() else MODELS / name
+        if not (folder / "model.toml").exists():
+            raise FileNotFoundError(f"No model.toml in {folder}; available models: {available_models()}")
+        self.folder = folder.resolve()
+        self.config = tomllib.loads((folder / "model.toml").read_text())
+        self.name = self.config.get("name", folder.name)
+        self.description = self.config.get("description", "").strip()
+        self.mixture = self.config["mixture"]
+        self.rules = self.config["populations"]
+        self.channels = self.config["channels"]
+        self.windows = self.config.get("windows", {})
+        self.figures = self.config.get("figures", {})
+        self.blocks = []
+        names = {rule["name"] for rule in self.rules}
+        for block_name, settings in self.config["components"].items():
+            kind = settings["type"]
+            if kind not in components.REGISTRY:
+                raise ValueError(f"{self.name}: unknown component type {kind!r} ({sorted(components.REGISTRY)})")
+            settings = {"additive": self.mixture.get("additive"), **settings}
+            if "nnorm_reference" in settings:
+                settings["nnorm_reference"] = self._value(settings["nnorm_reference"])
+            function = components.REGISTRY[kind]
+            required = function.required + components.REQUIRED_EXTRA.get(kind, lambda s: ())(settings)
+            missing = set(required) - names
+            if missing:
+                raise ValueError(f"{self.name}: component {block_name!r} needs populations {sorted(missing)}")
+            self.blocks.append((block_name, function, settings, components.LOADERS[kind](settings, self.folder)))
+        for name, window in self.windows.items():
+            if "channels" not in window and not {"min_nm", "max_nm"} <= set(window):
+                raise ValueError(f"{self.name}: window {name!r} needs channels or min_nm/max_nm")
+            unknown = set(window.get("channels", [])) - set(self.channels)
+            if unknown:
+                raise ValueError(f"{self.name}: window {name!r} uses unknown channels {sorted(unknown)}")
 
+    def __repr__(self):
+        return f"Model({self.name!r})"
 
-def apply_ocw(params, recipe):
-    out = dict(params)
-    for key, (factor, add) in recipe.items():
-        out[key] = float(np.clip(out[key] * factor + add, 0.0, 1.0))
-    return out
+    def _value(self, spec):
+        """A number, or {file, name} of a fitted parameter table relative to the model folder."""
+        if isinstance(spec, (int, float)):
+            return float(spec)
+        return components.read_fit(self.folder / spec["file"])[spec["name"]]
 
-
-def file_populations(path):
-    """Raw populations (counts) with the ArCF4 rules, plus ne, npe and conditions."""
-    levels = read_hlevels(path)
-    names = levels.state_name.map(_collapse)
-    out = {}
-    for name, token, gas, low, high in POPULATION_RULES:
-        mask = (levels.gas.eq(gas) & names.str.contains(_collapse(token), regex=False)
-                & levels.energy_eV.ge(low) & levels.energy_eV.lt(high))
-        out[name] = float(levels.loc[mask, "n_events"].sum())
-    with uproot.open(path) as root:
-        ne = root["dataPerPrimaryElectron"]["nElectrons"].array(library="np")
-    meta = levels.attrs["metadata"]
-    fractions = {gas: frac / 100 for gas, frac in meta["components"]}
-    # Garfield stores ``pressure`` in Torr; newer files also give ``pressureBar``.
-    pressure = float(meta["pressureBar"]) if "pressureBar" in meta else float(meta["pressure"]) * 1.01325 / 760
-    out.update(file=Path(path).name, source=str(path), f=fractions.get("CF4", 0.0), ne=float(ne.mean()),
-               npe=float(len(ne)), pressure_bar=pressure, gap_mm=float(meta["gap_mm"]),
-               temperature_K=float(meta.get("temp", np.nan)))
-    out["CF4_pct"] = 100 * out["f"]
-    return out
-
-
-def load_series(root):
-    """One row per ROOT file of every ``<detector>_<pressure>`` folder in ``root``."""
-    rows = []
-    for folder in sorted(Path(root).iterdir()):
-        match = SERIES_RE.match(folder.name)
-        if not folder.is_dir() or not match:
-            continue
-        for path in sorted(folder.glob("*.root")):
-            row = file_populations(path)
-            row.update(detector=match["detector"], pressure_label=match["pressure"])
-            rows.append(row)
-    return pd.DataFrame(rows)
-
-
-class KineticModel:
-    name = "ArCF4 kinetic (fitted, ocw_optimum)"
-
-    def __init__(self):
-        self.primary = load_parameters("ArCF4_primary")
-        self.nnorm = self.primary["Nnorm"]
-        self.vis = apply_ocw(self.primary, OCW_VISIBLE)
-        self.uv = apply_ocw(self.primary, OCW_UV)
-        ir = load_parameters("ArCF4_IR_primary")
-        self.ir = {line: dict(P=OCW_IR_FACTOR * ir[f"PAr_star_{key}"], tau=ir[f"tau_CF4_{key}"],
-                              K_Ar=ir[f"K_Ar_Q_Ar_{key}"], K_CF4=ir[f"K_Ar_Q_CF4_{key}"])
-                   for line, key in (("696", "696"), ("727", "727"), ("750", "750"),
-                                     ("763", "764"), ("772", "772"))}
-
-    @staticmethod
-    def _visible(x, pops, f, n):
-        transfer = x["K_Ar_dbleStar_Q_CF4"] * n * f / (
-            x["K_Ar_dbleStar_Q_CF4"] * n * f + x["K_Ar_dbleStar_Q_Ar"] * n * (1 - f) + 1 / 30)
-        direct = x["Nnorm"] * x["P_CF3_vis_dir"] * pops["CF3"] / ENERGY_X_RAY_CF4
-        from_ar = x["Nnorm"] * transfer * x["P_Ar_dbleStar"] * pops["Ar_dbleStar"] / ENERGY_X_RAY_CF4
-        return direct, from_ar
-
-    def components(self, pops, f, n, npe):
-        """Yields (photons per avalanche electron) for populations already divided by ne."""
-        scale = ENERGY_X_RAY_CF4 / (self.nnorm * npe)
-        vis_direct, vis_ar = self._visible(self.vis, pops, f, n)
-        x = self.uv
-        uv_direct, uv_ar = self._visible(x, pops, f, n)
-        cf3_uv = x["P_CF3_uv_dir"] * (uv_direct + uv_ar)
-        formation = f * n / (f * n + x["inv_tau_dis_K_relax"]) if f * n + x["inv_tau_dis_K_relax"] else 0.0
-        survival = 1 / (1 + x["tau_uv_K_CF4_Q_CF4"] * n * f)
-        d3 = 1 / TAU_3RD + f * n * x["K_Ar3rd_Q_CF4"]
-        cf4_plus = x["Nnorm"] * formation * survival * (
-            x["P_CF4_dir"] * pops["CF4"] + (f * n * x["K_Ar3rd_Q_CF4"] / d3) * pops["Ar_3rd"] * x["P_Ar3rd"]
-        ) / ENERGY_X_RAY_CF4
-        ar3rd = x["Nnorm"] * THIRD_CONTINUUM * ((1 / TAU_3RD) / d3) * pops["Ar_3rd"] / ENERGY_X_RAY_CF4
-        out = {"VIS_direct": vis_direct * scale, "VIS_ar": vis_ar * scale,
-               "CF3_UV": cf3_uv * scale, "CF4_plus": cf4_plus * scale, "Ar_3rd": ar3rd * scale}
-        for line, p in self.ir.items():
-            rate = 1 / p["tau"]
-            frac = p["P"] * rate / (rate + n * f * p["K_CF4"] + n * (1 - f) * p["K_Ar"])
-            out[f"IR_{line}"] = frac * pops[f"Ar_{line}"] / ENERGY_X_RAY_CF4 * scale
+    def populations(self, levels):
+        """{population: counts} from an hLevels table; rules are independent (levels may repeat)."""
+        names = levels.state_name.map(_collapse)
+        out = {}
+        for rule in self.rules:
+            mask = (levels.gas.eq(rule["gas"]) & names.str.contains(_collapse(rule["contains"]), regex=False)
+                    & levels.energy_eV.ge(rule.get("min_eV", -np.inf)) & levels.energy_eV.lt(rule.get("max_eV", np.inf)))
+            out[rule["name"]] = float(levels.loc[mask, "n_events"].sum())
         return out
 
-    def yields(self, pops, f, n, npe):
-        c = self.components(pops, f, n, npe)
-        vis = c["VIS_direct"] + c["VIS_ar"]
-        ir = sum(c[f"IR_{line}"] for line in IR_LINES)
-        return {**c, "VIS": vis, "IR": ir, "UV": c["CF3_UV"] + c["CF4_plus"] + c["Ar_3rd"],
-                # same columns as the cascade figures (400-800 nm)
-                "total": vis + ir, "CF3": vis, "CF3_direct": c["VIS_direct"], "Ar": ir}
+    def evaluate(self, P, gases, n):
+        """Photons per avalanche electron of every channel (P: populations per avalanche electron)."""
+        out = {}
+        for block_name, function, settings, params in self.blocks:
+            for channel, value in function(P, gases, n, settings, params).items():
+                if channel not in self.channels:
+                    raise ValueError(f"{self.name}: component {block_name!r} gives undeclared channel {channel!r}")
+                out[channel] = out.get(channel, 0.0) + float(value)
+        return {channel: out.get(channel, 0.0) for channel in self.channels}
 
-    def predict(self, row):
-        """Yields of one file (a ``file_populations`` row) at its own concentration."""
-        pops = {name: row[name] / row["ne"] for name in POPULATIONS}
-        return self.yields(pops, float(row["f"]), float(row["pressure_bar"]), float(row["npe"]))
+
+def read_file(path, model):
+    """Populations (counts) and conditions of one Garfield file."""
+    levels = read_hlevels(path)
+    meta = levels.attrs["metadata"]
+    with uproot.open(path) as root:
+        tree = root["dataPerPrimaryElectron"]
+        electrons = tree["nElectrons" if "nElectrons" in tree.keys() else "ne"].array(library="np")
+    gases = {gas: fraction / 100 for gas, fraction in meta["components"]}
+    # Garfield stores ``pressure`` in Torr; newer writers give ``pressureBar`` / ``pressure_bar`` (bar).
+    if "pressureBar" in meta or "pressure_bar" in meta:
+        pressure = float(meta.get("pressureBar", meta.get("pressure_bar")))
+    else:
+        pressure = float(meta["pressure"]) * 1.01325 / 760
+    temperature = float(meta.get("temp", meta.get("temperature_K", np.nan)))
+    conditions = {"gases": gases, "pressure_bar": pressure, "temperature_K": temperature,
+                  "gap_mm": float(meta.get("gap_mm", np.nan)), "n_primaries": float(len(electrons)),
+                  "n_electrons": float(electrons.sum())}
+    return model.populations(levels), conditions
+
+
+@dataclass
+class Prediction:
+    model: Model
+    source: str
+    conditions: dict
+    populations: dict          # raw counts (interpolated: per ne)
+    yields: dict               # photons per avalanche electron per channel
+    interpolated: bool = False
+    extra: dict = field(default_factory=dict)
+
+    @property
+    def name(self):
+        return Path(self.source).name
+
+    @property
+    def additive_pct(self):
+        return 100 * self.conditions["gases"].get(self.model.mixture.get("additive"), 0.0)
+
+    def channels(self):
+        return pd.DataFrame([{"name": name, "label": spec.get("label", name), "yield": self.yields[name]}
+                             for name, spec in self.model.channels.items()])
+
+    def windows(self):
+        """Channel lists are summed; [min_nm, max_nm] windows integrate every channel's shape."""
+        rows = []
+        for name, spec in self.model.windows.items():
+            if "channels" in spec:
+                value = sum(self.yields[c] for c in spec["channels"])
+            else:
+                value = self.spectrum([spec["min_nm"], spec["max_nm"]])[0]
+            rows.append({"name": name, "label": spec.get("label", name), "min_nm": spec.get("min_nm", np.nan),
+                         "max_nm": spec.get("max_nm", np.nan), "yield": value})
+        return pd.DataFrame(rows)
+
+    def _profiles(self):
+        for name, spec in self.model.channels.items():
+            if self.yields[name] and "peaks" in spec:
+                low, high = spec.get("clip_nm", (-np.inf, np.inf))
+                peaks = np.asarray(spec["peaks"], dtype=float)
+                weights = peaks[:, 2] / peaks[:, 2].sum()
+                yield name, peaks[:, 0], peaks[:, 1], weights, low, high
+
+    def spectrum(self, edges):
+        """Photons per avalanche electron per bin (exact integral of the clipped Gaussians)."""
+        edges = np.asarray(edges, dtype=float)
+        total = np.zeros(len(edges) - 1)
+        for name, centres, sigmas, weights, low, high in self._profiles():
+            clipped = np.clip(edges, low, high)
+            cdf = lambda x: 0.5 * (1 + _erf((x[None, :] - centres[:, None]) / (np.sqrt(2) * sigmas[:, None])).astype(float))  # noqa: E731
+            inside = (weights * (cdf(np.array([high]))[:, 0] - cdf(np.array([low]))[:, 0]))
+            per_bin = (weights[:, None] * np.diff(cdf(clipped), axis=1)).sum(axis=0)
+            total += self.yields[name] * per_bin / inside.sum()
+        return total
+
+    def density(self, grid):
+        """dN/dlambda (photons nm^-1 per avalanche electron) at the points of ``grid``."""
+        grid = np.asarray(grid, dtype=float)
+        total = np.zeros_like(grid)
+        for name, centres, sigmas, weights, low, high in self._profiles():
+            cdf = lambda x: 0.5 * (1 + _erf((x - centres) / (np.sqrt(2) * sigmas)).astype(float))  # noqa: E731
+            inside = (weights * (cdf(high) - cdf(low))).sum()
+            profile = (weights[:, None] * np.exp(-0.5 * ((grid[None, :] - centres[:, None]) / sigmas[:, None]) ** 2)
+                       / (sigmas[:, None] * np.sqrt(2 * np.pi))).sum(axis=0)
+            total += self.yields[name] * np.where((grid >= low) & (grid <= high), profile, 0.0) / inside
+        return total
+
+    def summary(self):
+        c = self.conditions
+        row = {"file": self.name, "model": self.model.name, "additive_pct": self.additive_pct,
+               "pressure_bar": c["pressure_bar"], "gap_mm": c.get("gap_mm", np.nan)}
+        for key in ("n_primaries", "n_electrons"):
+            if key in c:
+                row[key] = c[key]
+        row.update(self.windows().set_index("name")["yield"].to_dict())
+        row.update(self.yields)
+        row["total"] = sum(self.yields.values())
+        return row
+
+
+def predict(path, model=DEFAULT):
+    model = load_model(model)
+    counts, conditions = read_file(path, model)
+    P = {name: value / conditions["n_electrons"] for name, value in counts.items()}
+    yields = model.evaluate(P, conditions["gases"], conditions["pressure_bar"])
+    return Prediction(model, str(path), conditions, counts, yields)
 
 
 def pchip(x, y, x_new):
@@ -212,34 +246,20 @@ def pchip(x, y, x_new):
     return h00 * y[i] + h10 * h[i] * d[i] + h01 * y[i + 1] + h11 * h[i] * d[i + 1]
 
 
-def interpolate(series, f_targets):
-    """pre_ne: populations / ne, PCHIP in f (fraction, linear) between files of one series."""
-    series = series.sort_values("f")
-    targets = np.atleast_1d(np.asarray(f_targets, dtype=float))
-    per_ne = {name: pchip(series.f, series[name] / series["ne"], targets) for name in POPULATIONS}
-    npe = pchip(series.f, series.npe, targets)
-    return [({name: max(per_ne[name][i], 0.0) for name in POPULATIONS}, npe[i]) for i in range(len(targets))]
-
-
-def evaluate(model, series, f):
-    pops, npe = interpolate(series, f)[0]
-    return model.yields(pops, float(f), float(series.pressure_bar.iloc[0]), npe)
-
-
-def _window_shape(grid, peaks, low, high):
-    shape = sum(w * np.exp(-0.5 * ((grid - c) / s) ** 2) / (s * np.sqrt(2 * np.pi)) for c, s, w in peaks)
-    inside = (grid >= low) & ((grid < high) if high < 800 else (grid <= high))
-    shape = np.where(inside, shape, 0.0)
-    area = np.trapezoid(shape, grid)
-    return shape / area if area > 0 else shape
-
-
-def spectrum(yields, grid):
-    """S(lambda) in photons per electron per nm: UV components in [200,400), VIS and IR in [400,800]."""
-    curve = np.zeros_like(grid)
-    for key in ("CF3_UV", "CF4_plus", "Ar_3rd"):
-        curve += yields[key] * _window_shape(grid, SHAPES[key], 200.0, 400.0)
-    curve += yields["VIS"] * _window_shape(grid, SHAPES["VIS"], 400.0, 800.0)
-    for line, centre in IR_LINES.items():
-        curve += yields[f"IR_{line}"] * _window_shape(grid, [(centre, 2.5, 1.0)], 400.0, 800.0)
-    return curve
+def interpolate(series, additive_pct):
+    """Prediction at a concentration between the files of one series (same detector/pressure)."""
+    series = sorted(series, key=lambda p: p.additive_pct)
+    first = series[0]
+    model = first.model
+    base, additive = model.mixture["base"], model.mixture["additive"]
+    f_nodes = np.array([p.additive_pct for p in series]) / 100
+    f = float(additive_pct) / 100
+    ne = [p.conditions["n_electrons"] / p.conditions["n_primaries"] for p in series]
+    npe = pchip(f_nodes, [p.conditions["n_primaries"] for p in series], [f])[0]
+    per_ne = {name: max(pchip(f_nodes, [p.populations[name] / m for p, m in zip(series, ne)], [f])[0], 0.0)
+              for name in first.populations}
+    gases = {additive: 1.0} if np.isclose(f, 1.0) else {base: 1 - f, additive: f}
+    P = {name: value / npe for name, value in per_ne.items()}
+    conditions = {**{k: first.conditions[k] for k in ("pressure_bar", "temperature_K", "gap_mm")}, "gases": gases}
+    return replace(first, source=f"interpolated_{additive_pct:g}pct", conditions=conditions, populations=per_ne,
+                   yields=model.evaluate(P, gases, first.conditions["pressure_bar"]), interpolated=True)

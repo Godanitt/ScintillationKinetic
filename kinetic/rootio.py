@@ -3,9 +3,9 @@
   hSpectrum    TH1D  photons per avalanche electron per 1 nm bin, 100-1200 nm
   hChannels    TH1D  one labelled bin per channel: photons per avalanche electron
   channels     TTree name, label, yield
-  windows      TTree name, label, min_nm, max_nm, yield  (UV_200-400nm, VIS_400-800nm, IR_lines)
-  lines        TTree spectral components: channel, centre_nm, sigma_nm, weight
-  populations  TTree origin, state, count (raw hLevels sums), per_unit (per avalanche electron)
+  windows      TTree name, label, min_nm, max_nm, yield  (VUV_100-200nm, UV_200-400nm, VIS_400-800nm, IR_lines)
+  lines        TTree spectral shape of each channel: channel, centre_nm, sigma_nm, weight, clip
+  populations  TTree state = population name, count (hLevels sum), per_unit (per avalanche electron)
   meta         TTree one entry: model, source, kind, unit, conditions, normalisation
   README       TObjString  this description
 """
@@ -16,8 +16,6 @@ import numpy as np
 import pandas as pd
 import uproot
 from uproot.writing import identify
-
-from . import model as kinetic
 
 SPECTRUM_EDGES = np.arange(100.0, 1201.0, 1.0)
 README = __doc__
@@ -77,29 +75,22 @@ def write_tables(path, *, spectrum, channels, windows, lines, populations, meta,
         root["README"] = README
 
 
-def write(row, yields, path, model_name=kinetic.KineticModel.name, edges=SPECTRUM_EDGES):
-    """Kinetic prediction of one file (``file_populations`` row + yields) in the common layout."""
-    fine = np.linspace(edges[0], edges[-1], 20 * (len(edges) - 1) + 1)
-    density = kinetic.spectrum(yields, fine)
-    cumulative = np.concatenate([[0.0], np.cumsum(0.5 * (density[1:] + density[:-1]) * np.diff(fine))])
-    spectrum = np.diff(np.interp(edges, fine, cumulative))  # photons per bin
-    channels = pd.DataFrame([{"name": name, "label": label, "yield": yields[name]} for name, label in kinetic.CHANNELS])
-    windows = pd.DataFrame([{"name": name, "label": label, "min_nm": low, "max_nm": high,
-                             "yield": sum(yields[c] for c in members)}
-                            for name, label, low, high, members in kinetic.WINDOWS])
-    lines = pd.DataFrame([{"channel": key if key != "VIS" else "VIS_direct+VIS_ar", "centre_nm": c, "sigma_nm": s,
-                           "weight": w} for key, peaks in kinetic.SHAPES.items() for c, s, w in peaks]
-                         + [{"channel": f"IR_{line}", "centre_nm": c, "sigma_nm": 2.5, "weight": 1.0}
-                            for line, c in kinetic.IR_LINES.items()])
-    populations = pd.DataFrame([{"origin": "kinetic", "state": name, "count": row[name], "per_unit": row[name] / (row["ne"] * row["npe"])}
-                                for name in kinetic.POPULATIONS])
-    meta = {"model": model_name, "source": row["source"], "kind": "secondary", "unit": "photons/electron",
-            "norm": row["ne"] * row["npe"], "additive_pct": row["CF4_pct"],
-            "gases": f"Ar:{1 - row['f']:g} CF4:{row['f']:g}", "pressure_bar": row["pressure_bar"],
-            "temperature_K": row["temperature_K"], "gap_mm": row["gap_mm"], "n_primaries": row["npe"],
-            "n_electrons": row["ne"] * row["npe"]}
-    write_tables(path, spectrum=spectrum, channels=channels, windows=windows, lines=lines,
-                 populations=populations, meta=meta, edges=edges)
+def write(prediction, path, edges=SPECTRUM_EDGES):
+    """One kinetic Prediction in the common layout."""
+    c = prediction.conditions
+    lines = pd.DataFrame([{"channel": name, "centre_nm": centre, "sigma_nm": sigma, "weight": weight,
+                           "clip_min_nm": spec.get("clip_nm", [np.nan, np.nan])[0],
+                           "clip_max_nm": spec.get("clip_nm", [np.nan, np.nan])[1]}
+                          for name, spec in prediction.model.channels.items()
+                          for centre, sigma, weight in spec.get("peaks", [])])
+    populations = pd.DataFrame([{"origin": "hLevels", "state": name, "count": value,
+                                 "per_unit": value / c["n_electrons"]} for name, value in prediction.populations.items()])
+    meta = {"model": prediction.model.name, "source": str(prediction.source), "kind": "secondary",
+            "unit": "photons/electron", "norm": c["n_electrons"], "additive_pct": prediction.additive_pct,
+            "gases": " ".join(f"{gas}:{fraction:g}" for gas, fraction in c["gases"].items()),
+            **{key: float(c[key]) for key in ("pressure_bar", "temperature_K", "gap_mm", "n_primaries", "n_electrons")}}
+    write_tables(path, spectrum=prediction.spectrum(edges), channels=prediction.channels(),
+                 windows=prediction.windows(), lines=lines, populations=populations, meta=meta, edges=edges)
 
 
 def read(path):

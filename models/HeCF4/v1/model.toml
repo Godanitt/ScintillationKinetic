@@ -1,0 +1,93 @@
+# He/CF4 kinetic model, version 1: the Ar/CF4 UV+VIS fit applied to He/CF4 (as the reference does).
+name = "HeCF4/v1"
+description = """
+He/CF4 kinetic model: equations and parameters of the Ar/CF4 UV+VIS fit (ArCF4_primary, ocw_optimum)
+on He/CF4 populations, as in the reference repository. With no Ar, only CF3* from electron-impact
+CF4 dissociation and CF4+* (+ D->X) emit; He excitation transfer is not modelled.
+"""
+
+[mixture]
+base = "He"
+additive = "CF4"
+
+[[populations]]
+name = "CF4"
+gas = "CF4"
+contains = "ION CF3 +"
+min_eV = 15.0
+max_eV = 100.0
+
+[[populations]]
+name = "CF3"
+gas = "CF4"
+contains = "NEUTRAL DISS"
+min_eV = 12.9
+max_eV = 100.0
+
+# Required by the Ar/CF4 equations; always zero in He/CF4 (there is no Ar).
+[[populations]]
+name = "Ar_dbleStar"
+gas = "Ar"
+contains = "EXC"
+min_eV = 12.0
+max_eV = 100.0
+
+[[populations]]
+name = "Ar_3rd"
+gas = "Ar"
+contains = "CHARGE STATE ="
+min_eV = 40.0
+max_eV = 100.0
+
+[components.cf4]
+type = "arcf4_visible_uv"
+parameters = "parameters/ArCF4_primary.csv"
+nnorm_reference = { file = "parameters/ArCF4_primary.csv", name = "Nnorm" }
+d_to_x_branching = 0.1     # CF4+*(D->X) at 155 nm, in addition to the CF4+* UV bands
+ocw_visible = { P_CF3_vis_dir = [0.8, 0.0], P_Ar_dbleStar = [1.5, 0.0], P_CF4_dir = [0.5, 0.0], P_CF3_uv_dir = [1.0, 0.25] }
+ocw_uv = { P_CF3_vis_dir = [0.8, 0.0], P_Ar_dbleStar = [1.5, 0.0], P_CF4_dir = [0.11, 0.0], P_CF3_uv_dir = [1.0, 0.25] }
+
+[channels.VIS_direct]
+label = "CF3* visible (630 nm), direct e- impact"
+peaks = [[630.0, 40.0, 1.0]]
+clip_nm = [400.0, 800.0]
+
+[channels.VIS_ar]
+label = "CF3* visible (630 nm), from Ar** transfer"
+peaks = [[630.0, 40.0, 1.0]]
+clip_nm = [400.0, 800.0]
+
+[channels.CF3_UV]
+label = "CF3* UV (260 nm)"
+peaks = [[260.0, 25.0, 1.0]]
+clip_nm = [200.0, 400.0]
+
+[channels.CF4_plus]
+label = "CF4+* UV (235/290/364 nm)"
+peaks = [[235.0, 17.0, 0.55], [290.0, 17.0, 0.75], [364.0, 50.0, 0.35]]
+clip_nm = [200.0, 400.0]
+
+[channels.Ar_3rd]
+label = "Ar third continuum"
+peaks = [[176.0, 30.0, 1.0], [188.0, 30.0, 1.0], [199.0, 30.0, 1.0], [212.0, 30.0, 1.0], [225.0, 30.0, 1.0], [245.0, 30.0, 1.0]]
+clip_nm = [200.0, 400.0]
+
+[channels.CF4_D_to_X]
+label = "CF4+*(D->X) VUV (155 nm)"
+peaks = [[155.0, 4.2466, 1.0]]
+
+[windows."VUV_100-200nm"]
+min_nm = 100.0
+max_nm = 200.0
+
+[windows."UV_200-400nm"]
+min_nm = 200.0
+max_nm = 400.0
+
+[windows."VIS_400-800nm"]
+min_nm = 400.0
+max_nm = 800.0
+
+[figures]
+panels = ["VUV_100-200nm", "UV_200-400nm", "VIS_400-800nm"]
+spectra_nm = [[100, 800], [200, 800]]

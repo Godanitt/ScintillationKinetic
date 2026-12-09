@@ -1,0 +1,209 @@
+# Ar/CF4 kinetic model, version 1 (ScintillationModel_RareGasMixtures fits, secondary recipes).
+name = "ArCF4/v1"
+description = """
+Ar/CF4 fitted kinetic model: CF3* visible (direct e- impact and Ar** transfer), CF3* UV, CF4+* UV,
+Ar third continuum (ArCF4_primary fit, ocw_optimum recipes), Ar IR lines (ArCF4_IR_primary, x2),
+CF4+ D->X VUV (10 % of CF4+*) and the Ar2* second continuum + direct Ar(11.624 eV) line (literature).
+"""
+
+[mixture]
+base = "Ar"
+additive = "CF4"
+
+# hLevels -> populations: gas, text of the level (spaces collapsed, case-insensitive), [min_eV, max_eV).
+# Rules are independent: one level may feed several populations (e.g. Ar** and the IR proxies).
+[[populations]]
+name = "CF4"
+gas = "CF4"
+contains = "ION CF3 +"
+min_eV = 15.0
+max_eV = 100.0
+
+[[populations]]
+name = "CF3"
+gas = "CF4"
+contains = "NEUTRAL DISS"
+min_eV = 12.9
+max_eV = 100.0
+
+[[populations]]
+name = "Ar_dbleStar"
+gas = "Ar"
+contains = "EXC"
+min_eV = 12.0
+max_eV = 100.0
+
+[[populations]]
+name = "Ar_3rd"
+gas = "Ar"
+contains = "CHARGE STATE ="
+min_eV = 40.0
+max_eV = 100.0
+
+[[populations]]
+name = "Ar_1s4"          # 11.548 eV metastable (Magboltz text says 1S5)
+gas = "Ar"
+contains = "EXC"
+min_eV = 11.5
+max_eV = 11.586
+
+[[populations]]
+name = "Ar_1s5"          # 11.624 eV resonant (Magboltz text says 1S4)
+gas = "Ar"
+contains = "EXC"
+min_eV = 11.586
+max_eV = 11.7
+
+[[populations]]
+name = "Ar_1s2_1s3"
+gas = "Ar"
+contains = "EXC"
+min_eV = 11.7
+max_eV = 12.0
+
+[[populations]]
+name = "Ar_696"
+gas = "Ar"
+contains = "EXC"
+min_eV = 13.32
+max_eV = 23.32
+
+[[populations]]
+name = "Ar_727"
+gas = "Ar"
+contains = "EXC"
+min_eV = 13.32
+max_eV = 23.32
+
+[[populations]]
+name = "Ar_750"
+gas = "Ar"
+contains = "EXC"
+min_eV = 13.47
+max_eV = 23.47
+
+[[populations]]
+name = "Ar_763"
+gas = "Ar"
+contains = "EXC"
+min_eV = 13.17
+max_eV = 23.17
+
+[[populations]]
+name = "Ar_772"
+gas = "Ar"
+contains = "EXC"
+min_eV = 13.32
+max_eV = 23.32
+
+# Physics blocks (kinetic/components.py). nnorm_reference: the fitted optical normalisation the
+# secondary yields are divided by (reference repository: ArCF4_primary Nnorm).
+[components.cf4]
+type = "arcf4_visible_uv"
+parameters = "parameters/ArCF4_primary.csv"
+nnorm_reference = { file = "parameters/ArCF4_primary.csv", name = "Nnorm" }
+d_to_x_branching = 0.1     # CF4+*(D->X) at 155 nm, in addition to the CF4+* UV bands
+ocw_visible = { P_CF3_vis_dir = [0.8, 0.0], P_Ar_dbleStar = [1.5, 0.0], P_CF4_dir = [0.5, 0.0], P_CF3_uv_dir = [1.0, 0.25] }
+ocw_uv = { P_CF3_vis_dir = [0.8, 0.0], P_Ar_dbleStar = [1.5, 0.0], P_CF4_dir = [0.11, 0.0], P_CF3_uv_dir = [1.0, 0.25] }
+
+[components.ir]
+type = "ar_ir_lines"
+parameters = "parameters/ArCF4_IR_primary.csv"
+nnorm_reference = { file = "parameters/ArCF4_primary.csv", name = "Nnorm" }
+factor = 2.0               # secondary OCW x2
+lines = { 696 = "696", 727 = "727", 750 = "750", 763 = "764", 772 = "772" }
+
+[components.ar2]
+type = "ar_second_continuum"
+parameters = "parameters/Ar2nd_continuum.csv"
+
+# Output channels: label and display shape. peaks = [[centre nm, sigma nm, weight], ...];
+# clip_nm cuts and renormalises the shape (yields never change).
+[channels.VIS_direct]
+label = "CF3* visible (630 nm), direct e- impact"
+peaks = [[630.0, 40.0, 1.0]]
+clip_nm = [400.0, 800.0]
+
+[channels.VIS_ar]
+label = "CF3* visible (630 nm), from Ar** transfer"
+peaks = [[630.0, 40.0, 1.0]]
+clip_nm = [400.0, 800.0]
+
+[channels.CF3_UV]
+label = "CF3* UV (260 nm)"
+peaks = [[260.0, 25.0, 1.0]]
+clip_nm = [200.0, 400.0]
+
+[channels.CF4_plus]
+label = "CF4+* UV (235/290/364 nm)"
+peaks = [[235.0, 17.0, 0.55], [290.0, 17.0, 0.75], [364.0, 50.0, 0.35]]
+clip_nm = [200.0, 400.0]
+
+[channels.Ar_3rd]
+label = "Ar third continuum"
+peaks = [[176.0, 30.0, 1.0], [188.0, 30.0, 1.0], [199.0, 30.0, 1.0], [212.0, 30.0, 1.0], [225.0, 30.0, 1.0], [245.0, 30.0, 1.0]]
+clip_nm = [200.0, 400.0]
+
+[channels.CF4_D_to_X]
+label = "CF4+*(D->X) VUV (155 nm)"
+peaks = [[155.0, 4.2466, 1.0]]
+
+[channels.IR_696]
+label = "Ar 696 nm line"
+peaks = [[696.0, 2.5, 1.0]]
+clip_nm = [400.0, 800.0]
+
+[channels.IR_727]
+label = "Ar 727 nm line"
+peaks = [[727.0, 2.5, 1.0]]
+clip_nm = [400.0, 800.0]
+
+[channels.IR_750]
+label = "Ar 750 nm line"
+peaks = [[750.0, 2.5, 1.0]]
+clip_nm = [400.0, 800.0]
+
+[channels.IR_763]
+label = "Ar 763 nm line"
+peaks = [[763.0, 2.5, 1.0]]
+clip_nm = [400.0, 800.0]
+
+[channels.IR_772]
+label = "Ar 772 nm line"
+peaks = [[772.0, 2.5, 1.0]]
+clip_nm = [400.0, 800.0]
+
+[channels.Ar2_singlet]
+label = "Ar2* second continuum, singlet"
+peaks = [[128.0, 4.2466, 1.0]]
+
+[channels.Ar2_triplet]
+label = "Ar2* second continuum, triplet"
+peaks = [[128.0, 4.2466, 1.0]]
+
+[channels.Ar_1s5_direct]
+label = "Ar(11.624 eV) direct resonance line (106.66 nm)"
+peaks = [[106.662, 0.25, 1.0]]
+
+# Windows: integral of every channel's shape inside [min_nm, max_nm], or a list of channels.
+# UV_200-400nm, VIS_400-800nm and IR_lines are the names ScintillationCascade compares.
+[windows."VUV_100-200nm"]
+min_nm = 100.0
+max_nm = 200.0
+
+[windows."UV_200-400nm"]
+min_nm = 200.0
+max_nm = 400.0
+
+[windows."VIS_400-800nm"]
+label = "Visible 400-800 nm (CF3* + Ar IR lines)"
+min_nm = 400.0
+max_nm = 800.0
+
+[windows.IR_lines]
+label = "Ar lines at 696/727/750/763/772 nm"
+channels = ["IR_696", "IR_727", "IR_750", "IR_763", "IR_772"]
+
+[figures]
+panels = ["VUV_100-200nm", "UV_200-400nm", "VIS_400-800nm", "IR_lines"]
+spectra_nm = [[100, 800], [200, 800]]

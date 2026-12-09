@@ -1,0 +1,173 @@
+# Ar/N2 kinetic model, version 1 (ScintillationModel_RareGasMixtures fits).
+name = "ArN2/v1"
+description = """
+Ar/N2 fitted kinetic model: N2(C->B) second positive system fed directly and by transfer from
+Ar metastable/resonant/Ar** (ArN2_primary fit), Ar IR lines (ArN2_IR_primary) and the Ar2*
+second continuum + direct Ar(11.624 eV) line (literature, N2 quenching). The reference repository
+marks the ArN2 secondary recipe as planned: there is no secondary OCW/normalisation of its own.
+"""
+
+[mixture]
+base = "Ar"
+additive = "N2"
+
+[[populations]]
+name = "Ar_1s4"          # 11.548 eV metastable (Magboltz text says 1S5)
+gas = "Ar"
+contains = "EXC"
+min_eV = 11.5
+max_eV = 11.586
+
+[[populations]]
+name = "Ar_1s5"          # 11.624 eV resonant (Magboltz text says 1S4)
+gas = "Ar"
+contains = "EXC"
+min_eV = 11.586
+max_eV = 11.7
+
+[[populations]]
+name = "Ar_meta"         # historical bins of the ArN2 fit (meta/res naming)
+gas = "Ar"
+contains = "EXC"
+min_eV = 0.0
+max_eV = 11.6
+
+[[populations]]
+name = "Ar_res"
+gas = "Ar"
+contains = "EXC"
+min_eV = 11.6
+max_eV = 11.7
+
+[[populations]]
+name = "Ar_dbleStar"     # ArN2 fit: every Ar excitation above 11.7 eV
+gas = "Ar"
+contains = "EXC"
+min_eV = 11.7
+max_eV = 100.0
+
+[[populations]]
+name = "N2_star"
+gas = "N2"
+contains = "C 3PI"
+min_eV = 11.0
+max_eV = 15.5
+
+[[populations]]
+name = "Ar_696"
+gas = "Ar"
+contains = "EXC"
+min_eV = 13.32
+max_eV = 23.32
+
+[[populations]]
+name = "Ar_727"
+gas = "Ar"
+contains = "EXC"
+min_eV = 13.32
+max_eV = 23.32
+
+[[populations]]
+name = "Ar_750"
+gas = "Ar"
+contains = "EXC"
+min_eV = 13.47
+max_eV = 23.47
+
+[[populations]]
+name = "Ar_763"
+gas = "Ar"
+contains = "EXC"
+min_eV = 13.17
+max_eV = 23.17
+
+[[populations]]
+name = "Ar_772"
+gas = "Ar"
+contains = "EXC"
+min_eV = 13.32
+max_eV = 23.32
+
+# nnorm_reference: the reference repository compares every mixture with the ArCF4_primary
+# normalisation (config/mixtures.csv, default_normalization = ArCF4). Use
+# { file = "parameters/ArN2_primary.csv", name = "Nnorm" } for the ArN2 fit's own one.
+[components.n2]
+type = "n2_second_positive"
+parameters = "parameters/ArN2_primary.csv"
+nnorm_reference = { file = "parameters/ArCF4_primary.csv", name = "Nnorm" }
+
+[components.ir]
+type = "ar_ir_lines"
+parameters = "parameters/ArN2_IR_primary.csv"
+nnorm_reference = { file = "parameters/ArCF4_primary.csv", name = "Nnorm" }
+factor = 1.0
+lines = { 696 = "696", 727 = "727", 750 = "750", 763 = "764", 772 = "772" }
+
+[components.ar2]
+type = "ar_second_continuum"
+parameters = "parameters/Ar2nd_continuum.csv"
+
+[channels.N2_2PS_direct]
+label = "N2(C->B) second positive, direct N2(C)"
+peaks = [[336.5, 3.75, 0.42], [359.6, 3.75, 0.30], [379.0, 3.75, 0.10], [404.0, 3.75, 0.05], [431.0, 3.75, 0.05]]
+
+[channels.N2_2PS_from_Ar]
+label = "N2(C->B) second positive, from Ar* transfer"
+peaks = [[336.5, 3.75, 0.42], [359.6, 3.75, 0.30], [379.0, 3.75, 0.10], [404.0, 3.75, 0.05], [431.0, 3.75, 0.05]]
+
+[channels.IR_696]
+label = "Ar 696 nm line"
+peaks = [[696.0, 2.5, 1.0]]
+clip_nm = [400.0, 800.0]
+
+[channels.IR_727]
+label = "Ar 727 nm line"
+peaks = [[727.0, 2.5, 1.0]]
+clip_nm = [400.0, 800.0]
+
+[channels.IR_750]
+label = "Ar 750 nm line"
+peaks = [[750.0, 2.5, 1.0]]
+clip_nm = [400.0, 800.0]
+
+[channels.IR_763]
+label = "Ar 763 nm line"
+peaks = [[763.0, 2.5, 1.0]]
+clip_nm = [400.0, 800.0]
+
+[channels.IR_772]
+label = "Ar 772 nm line"
+peaks = [[772.0, 2.5, 1.0]]
+clip_nm = [400.0, 800.0]
+
+[channels.Ar2_singlet]
+label = "Ar2* second continuum, singlet"
+peaks = [[128.0, 4.2466, 1.0]]
+
+[channels.Ar2_triplet]
+label = "Ar2* second continuum, triplet"
+peaks = [[128.0, 4.2466, 1.0]]
+
+[channels.Ar_1s5_direct]
+label = "Ar(11.624 eV) direct resonance line (106.66 nm)"
+peaks = [[106.662, 0.25, 1.0]]
+
+[windows."VUV_100-200nm"]
+min_nm = 100.0
+max_nm = 200.0
+
+[windows."UV_200-400nm"]
+min_nm = 200.0
+max_nm = 400.0
+
+[windows."VIS_400-800nm"]
+min_nm = 400.0
+max_nm = 800.0
+
+[windows.IR_lines]
+label = "Ar lines at 696/727/750/763/772 nm"
+channels = ["IR_696", "IR_727", "IR_750", "IR_763", "IR_772"]
+
+[figures]
+panels = ["VUV_100-200nm", "UV_200-400nm", "VIS_400-800nm", "IR_lines"]
+spectra_nm = [[100, 800], [300, 800]]

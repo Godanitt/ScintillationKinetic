@@ -1,13 +1,15 @@
-"""Ar/CF4 kinetic (fitted) model on Garfield hLevels files: secondary yields and spectra.
+"""Kinetic (fitted) scintillation models of rare-gas mixtures on Garfield hLevels files.
 
-  python run.py predict FILE.root [...]   one ROOT per file (photons per avalanche electron)
-  python run.py predict                   every series in data/ArCF4/secondary/
-  python run.py figures                   400-800 nm yield vs CF4 % and 200-800 nm spectra mosaics
-  python run.py all                       predict + figures
+  python run.py predict FILE.root [...]          one ROOT per file (photons per avalanche electron)
+  python run.py predict                          every file of data/<mixture>/secondary/
+  python run.py figures                          window yields vs concentration and spectra
+  python run.py all                              predict + figures
+  python run.py models                           available models (models/<mixture>/<version>)
+  python run.py all --model all                  every model
 
-ROOT outputs (output/predictions/ArCF4/secondary/<series>/<file>.root) use the same layout as
+Options: --model ArCF4/v1 (default; also ArN2/v1, ArCO2/v1, HeCF4/v1 or "all") and --output DIR.
+ROOT outputs (output/predictions/<model>/secondary/<series>/<file>.root) have the same layout as
 ScintillationCascade, which reads them for its cascade-vs-kinetic comparation.
-Parameters: fitted values + ocw_optimum (visible, UV) and IR x2, as in the reference repository.
 """
 
 import argparse
@@ -17,104 +19,160 @@ import warnings
 import numpy as np
 import pandas as pd
 
-from kinetic import rootio
-from kinetic.figures import plot_scintillation, plot_spectra
-from kinetic.model import SERIES_RE, KineticModel, evaluate, file_populations, load_series, spectrum
-from kinetic.paths import DATA, FIGURES, PREDICTIONS
-
-SECONDARY = DATA / "ArCF4" / "secondary"
+from kinetic import available_models, interpolate, load_model, predict, rootio
+from kinetic.figures import plot_spectra, plot_yields
+from kinetic.model import DEFAULT
+from kinetic.paths import DATA, PREDICTIONS
 
 
-def output_path(path, output):
-    """data/ArCF4/secondary/<series>/<file>.root -> <output>/ArCF4/secondary/<series>/<file>.root."""
-    path = Path(path).resolve()
-    if path.is_relative_to(SECONDARY.resolve()):
-        return Path(output) / "ArCF4" / "secondary" / path.relative_to(SECONDARY.resolve())
-    return Path(output) / "ArCF4" / "custom" / path.name
+def mixture_dir(model):
+    return DATA / model.name.split("/")[0]
+
+
+def output_dir(model, output=None):
+    return Path(output) / model.name if output else PREDICTIONS / model.name
+
+
+def output_path(model, source, output=None):
+    """data/<mixture>/<sub>/<file>.root -> <output>/<model>/<sub>/<file>.root; else custom/."""
+    source, base = Path(source).resolve(), mixture_dir(model).resolve()
+    relative = source.relative_to(base) if source.is_relative_to(base) else Path("custom") / source.name
+    return output_dir(model, output) / relative
+
+
+def predict_all(model, paths, output=None, verbose=True):
+    """Predict every file (skipping, with a warning, the ones that fail) and write ROOT + summary.csv."""
+    rows, predictions = {}, []
+    for path in paths:
+        try:
+            prediction = predict(path, model)
+        except Exception as error:  # one bad file must not stop a batch
+            warnings.warn(f"{model.name}: skipping {Path(path).name}: {error}", stacklevel=2)
+            continue
+        target = output_path(model, path, output)
+        rootio.write(prediction, target)
+        rows.setdefault(target.parent, []).append(prediction.summary())
+        predictions.append(prediction)
+        if verbose:
+            windows = "  ".join(f"{k} {v:.4g}" for k, v in prediction.windows().set_index("name")["yield"].items())
+            print(f"{prediction.name}: {windows}  photons/electron -> {target}")
+    for folder, table in rows.items():
+        pd.DataFrame(table).sort_values(["additive_pct", "file"]).to_csv(folder / "summary.csv", index=False)
+    return predictions
+
+
+def collect(inputs):
+    paths = []
+    for item in map(Path, inputs):
+        paths += sorted(item.rglob("*.root")) if item.is_dir() else [item]
+    return paths
 
 
 def run_predict(args):
-    model = KineticModel()
-    paths = []
-    for item in map(Path, args.inputs or [SECONDARY]):
-        paths += sorted(item.rglob("*.root")) if item.is_dir() else [item]
-    summaries = {}
-    for path in paths:
-        try:
-            row = file_populations(path)
-        except Exception as error:  # one bad file must not stop a batch
-            warnings.warn(f"Skipping {path}: {error}", stacklevel=2)
-            continue
-        yields = model.predict(row)
-        target = output_path(path, args.output)
-        rootio.write(row, yields, target)
-        summaries.setdefault(target.parent, []).append(
-            {"file": row["file"], "CF4_pct": row["CF4_pct"], "pressure_bar": row["pressure_bar"],
-             "gap_mm": row["gap_mm"], "n_electrons": row["ne"] * row["npe"],
-             **{name: sum(yields[c] for c in members) for name, _, _, _, members in rootio.kinetic.WINDOWS},
-             **{name: yields[name] for name, _ in rootio.kinetic.CHANNELS}})
-        print(f"{row['file']}: UV {yields['UV']:.4g}  VIS+IR {yields['total']:.4g}  IR {yields['IR']:.4g} "
-              f"photons/electron -> {target}")
-    for folder, rows in summaries.items():
-        pd.DataFrame(rows).sort_values("CF4_pct").to_csv(folder / "summary.csv", index=False)
-    print(f"{sum(map(len, summaries.values()))}/{len(paths)} files -> {Path(args.output).resolve()}")
+    for model in models_of(args):
+        paths = collect(args.inputs or [mixture_dir(model) / "secondary"])
+        predictions = predict_all(model, paths, args.output)
+        print(f"{model.name}: {len(predictions)}/{len(paths)} files -> {output_dir(model, args.output)}")
+
+
+def series_label(series):
+    return series.split("_", 1)[1].replace("mbar", " mbar").replace("bar", " bar").replace("m bar", "mbar") \
+        .replace("kVcm", " kV/cm") if "_" in series else series
 
 
 def run_figures(args):
-    model = KineticModel()
-    series = load_series(SECONDARY)
-    points, curves = [], []
-    for (detector, label), group in series.groupby(["detector", "pressure_label"]):
-        meta = dict(detector=detector, pressure_label=label, pressure_bar=group.pressure_bar.iloc[0])
-        for _, row in group.iterrows():
-            points.append({**meta, "file": row.file, "CF4_pct": row.CF4_pct, **evaluate(model, group, row.f)})
-        grid = 10 ** np.linspace(np.log10(group.f.min()), np.log10(group.f.max()), args.points)
-        for f in grid:
-            curves.append({**meta, "CF4_pct": 100 * f, **evaluate(model, group, f)})
-    points, curves = pd.DataFrame(points), pd.DataFrame(curves)
+    for model in models_of(args):
+        root = mixture_dir(model) / "secondary"
+        detectors = {}
+        for folder in sorted(p for p in root.iterdir() if p.is_dir()):
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                series = predict_all(model, sorted(folder.glob("*.root")), args.output, verbose=False)
+            if series:
+                detectors.setdefault(folder.name.split("_")[0], {})[folder.name] = series
+        if not detectors:
+            print(f"{model.name}: no prediction could be made (see `run.py predict --model {model.name}`); no figures")
+            continue
+        panels = model.figures.get("panels", list(model.windows))
+        for detector, by_series in detectors.items():
+            points, curves = [], []
+            for name, series in by_series.items():
+                x = np.array([p.additive_pct for p in series])
+                points += [{"series": name, "file": p.name, "x": p.additive_pct, **_windows(p)} for p in series]
+                if len(np.unique(x)) == len(x) >= 2 and (x > 0).any():
+                    low = x[x > 0].min()
+                    grid = np.minimum(10 ** np.linspace(np.log10(low), np.log10(x.max()), args.points), x.max())
+                    curves += [{"series": name, "x": g, **_windows(interpolate(series, g))} for g in grid]
+            points = pd.DataFrame(points)
+            curves = pd.DataFrame(curves, columns=["series", "x", *points.columns[3:]])
+            folder = output_dir(model, args.output) / "figures" / detector
+            folder.mkdir(parents=True, exist_ok=True)
+            points.to_csv(folder / f"yields_points_{detector}.csv", index=False)
+            curves.to_csv(folder / f"yields_curves_{detector}.csv", index=False)
+            labels = {name: series_label(name) for name in by_series}
+            title = f"{detector.upper()} — {model.name} kinetic model"
+            plot_yields(points, curves, panels, labels, folder / f"yields_{detector}.pdf", title=title,
+                        gas=model.mixture["additive"])
 
-    def spectrum_at(rows, cf4, grid):
-        group = series[(series.detector == rows.detector.iloc[0])
-                       & (series.pressure_label == rows.pressure_label.iloc[0])]
-        simulated = bool(np.isclose(group.CF4_pct, cf4).any())
-        return spectrum(evaluate(model, group, cf4 / 100), grid), simulated
+            def spectrum_at(name, x, grid):
+                series = by_series[name]
+                exact = [p for p in series if np.isclose(p.additive_pct, x)]
+                if exact:
+                    return exact[0].density(grid), True
+                nodes = [p.additive_pct for p in series]
+                if len(set(nodes)) == len(nodes) >= 2 and min(nodes) <= x <= max(nodes):
+                    return interpolate(series, x).density(grid), False
+                return None
 
-    notes = ("Kinetic model (fitted, ocw_optimum)\n"
-             "CF$_3$* visible: G(630, σ=40 nm)\n"
-             "UV [200,400): CF$_3$* 260, CF$_4^+$* 235/290/364,\n   Ar 3rd continuum\n"
-             "Ar IR 696/727/750/763/772: G(σ=2.5 nm)")
-    for detector in sorted(series.detector.unique()):
-        folder = Path(args.figures) / "ArCF4" / detector
-        folder.mkdir(parents=True, exist_ok=True)
-        points[points.detector == detector].to_csv(folder / f"yields_points_{detector}.csv", index=False)
-        curves[curves.detector == detector].to_csv(folder / f"yields_curves_{detector}.csv", index=False)
-        plot_scintillation(points, curves, detector, "kinetic model",
-                           folder / f"scintillation_400-800nm_{detector}.pdf",
-                           cf3_title="CF$_3$* visible (630 nm band)",
-                           direct_label="only direct e$^-$-impact CF$_3$*\n(CF$_4$ NEUTRAL DISS ≥ 12.9 eV)",
-                           curve_label="PCHIP populations/n$_e$\n+ kinetic model")
-        plot_spectra(points, spectrum_at, detector, "kinetic model",
-                     folder / f"spectra_200-800nm_{detector}.pdf", notes=notes,
-                     interpolated_label="interpolated populations\n+ kinetic model (no file)")
-        print(f"figures -> {folder}")
+            concentrations = sorted({round(p.additive_pct, 6) for s in by_series.values() for p in s})
+            for low, high in model.figures.get("spectra_nm", [[100, 800]]):
+                plot_spectra(concentrations, labels, spectrum_at, folder / f"spectra_{low}-{high}nm_{detector}.pdf",
+                             title=title, gas=model.mixture["additive"], base=model.mixture["base"],
+                             wavelength_range=(low, high), notes=_shape_notes(model))
+            print(f"{model.name}: figures -> {folder}")
+
+
+def _shape_notes(model):
+    """One line per channel shape that is drawn, for the legend panel."""
+    lines = []
+    for spec in model.channels.values():
+        centres = "/".join(f"{c:g}" for c, _, _ in spec.get("peaks", []))
+        if centres and centres not in [line.split(":")[0] for line in lines]:
+            lines.append(f"{centres}: σ={spec['peaks'][0][1]:g} nm")
+    return "\n".join(lines[:12])
+
+
+def _windows(prediction):
+    return prediction.windows().set_index("name")["yield"].to_dict()
+
+
+def run_models(args):
+    for name in available_models():
+        description = " ".join(load_model(name).description.split())
+        print(f"{name:10s} {description[:120]}{'...' if len(description) > 120 else ''}")
+
+
+def models_of(args):
+    names = available_models() if args.model == "all" else [args.model]
+    return [load_model(name) for name in names]
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    common = argparse.ArgumentParser(add_help=False)
+    common.add_argument("--model", default=DEFAULT, help=f"models/<mixture>/<version> or 'all' (default {DEFAULT})")
+    common.add_argument("--output", help="output folder (default output/predictions)")
     commands = parser.add_subparsers(dest="command", required=True)
-    predict = commands.add_parser("predict", help="one ROOT prediction per Garfield file")
-    predict.add_argument("inputs", nargs="*", help="Garfield .root files or directories (default data/ArCF4/secondary)")
-    predict.add_argument("--output", default=PREDICTIONS)
-    predict.set_defaults(func=run_predict)
-    figures = commands.add_parser("figures", help="yield vs CF4 % and spectra mosaics")
-    figures.add_argument("--figures", default=FIGURES)
-    figures.add_argument("--points", type=int, default=200, help="concentration grid of the smooth curves")
+    predict_parser = commands.add_parser("predict", parents=[common], help="one ROOT prediction per Garfield file")
+    predict_parser.add_argument("inputs", nargs="*", help="Garfield .root files or directories (default data/<mixture>/secondary)")
+    predict_parser.set_defaults(func=run_predict)
+    figures = commands.add_parser("figures", parents=[common], help="window yields vs concentration and spectra")
+    figures.add_argument("--points", type=int, default=120, help="concentration grid of the smooth curves")
     figures.set_defaults(func=run_figures)
-    everything = commands.add_parser("all", help="predict + figures")
-    everything.add_argument("--output", default=PREDICTIONS)
-    everything.add_argument("--figures", default=FIGURES)
-    everything.add_argument("--points", type=int, default=200)
+    everything = commands.add_parser("all", parents=[common], help="predict + figures")
+    everything.add_argument("--points", type=int, default=120)
     everything.set_defaults(func=lambda args: (setattr(args, "inputs", []), run_predict(args), run_figures(args)))
+    commands.add_parser("models", help="list models").set_defaults(func=run_models)
     args = parser.parse_args()
     args.func(args)
 

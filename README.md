@@ -1,66 +1,89 @@
 # ScintillationKinetic
 
-Modelo **cinético (ajustado, efectivo)** del centelleo secundario de Ar/CF₄, evaluado sobre los
-mismos ficheros de Garfield++ (`hLevels`) que [ScintillationCascade](https://github.com/Godanitt/ScintillationCascade).
-Reproduce `ar_cf4.py` y `ar_cf4_ir.py` de `ScintillationModel_RareGasMixtures` con sus parámetros
-ajustados ([data/parameters/ArCF4/](data/parameters/ArCF4/)) y las recetas `ocw_optimum`
-(visible, UV) e IR ×2.
+Modelos **cinéticos (ajustados, efectivos)** del centelleo secundario de mezclas de gases nobles,
+evaluados sobre ficheros de Garfield++ (`hLevels`). Son las ecuaciones y parámetros de
+`ScintillationModel_RareGasMixtures` (comprobados numéricamente contra ese código), organizados igual
+que [ScintillationCascade](https://github.com/Godanitt/ScintillationCascade): un modelo por carpeta
+`models/<mezcla>/<versión>/` y un ROOT de salida por fichero de entrada, con el mismo formato.
+
+| Modelo | Componentes | Estado |
+|---|---|---|
+| `ArCF4/v1` | CF₃\* visible (directo y por Ar\*\*), CF₃\* UV, CF₄⁺\* UV, 3er continuo Ar, CF₄⁺ D→X, líneas IR Ar (×2), Ar₂\* 2º continuo + línea directa Ar(11,624 eV) | ajustes primarios + recetas secundarias `ocw_optimum` |
+| `ArN2/v1` | N₂(C→B) 2º positivo (directo y por Ar\*), líneas IR Ar, Ar₂\* 2º continuo + línea directa | ajustes primarios; en la referencia la receta secundaria está "planned" |
+| `HeCF4/v1` | las ecuaciones UV+VIS de Ar/CF₄ sin Ar: CF₃\* directo, CF₄⁺\* (+ D→X) | como en la referencia (sin transferencia desde He) |
+| `ArCO2/v1` | solo Ar₂\* 2º continuo + línea directa con quenching por CO₂ | **faltan 2 coeficientes**: no predice hasta rellenarlos |
 
 ## Uso
 
 ```bash
-python3 -m venv .venv
+python3 -m venv .venv                                    # Python >= 3.11
 .venv/bin/python -m pip install -r requirements.txt
 
-.venv/bin/python run.py predict mi_fichero.root   # un ROOT de salida por fichero
-.venv/bin/python run.py predict                   # todas las series de data/ArCF4/secondary/
-.venv/bin/python run.py figures                   # rendimiento 400–800 nm vs % CF4 y espectros
-.venv/bin/python run.py all
+.venv/bin/python run.py predict mi_fichero.root               # ArCF4/v1 por defecto
+.venv/bin/python run.py predict mi_fichero.root --model ArN2/v1
+.venv/bin/python run.py predict --model HeCF4/v1              # todo data/HeCF4/secondary/
+.venv/bin/python run.py figures --model ArN2/v1
+.venv/bin/python run.py all --model all                       # todos los modelos
+.venv/bin/python run.py models
 ```
 
-Salidas:
+Cualquier Garfield con `hLevels`, `dataOfGas`/`gasData` y `dataPerPrimaryElectron` entra tal cual:
+composición, presión (bar, o Torr) y electrones de avalancha se leen del fichero. Si está en
+`data/<mezcla>/` la salida reproduce su ruta en `output/predictions/<modelo>/`; si no, va a `custom/`.
+Para que entre en las figuras, ponlo en una serie `data/<mezcla>/secondary/<detector>_<algo>/`
+(una concentración por fichero; las curvas suaves necesitan ≥ 2 concentraciones distintas).
 
-- `output/predictions/ArCF4/secondary/<serie>/<fichero>.root` (+ `summary.csv`): mismo formato
-  que ScintillationCascade (`hSpectrum`, `hChannels`, `channels`, `windows`, `lines`,
-  `populations`, `meta`), en fotones por electrón de avalancha. Ventanas `UV_200-400nm`,
-  `VIS_400-800nm` (CF₃\* + líneas IR del Ar) e `IR_lines` (696/727/750/763/772 nm).
-  ScintillationCascade las lee con `python run.py compare kinetic`.
-- `output/figures/ArCF4/{gem,thgem}/`: rendimiento 400–800 nm vs % CF₄ (3 presiones) y mosaico de
-  espectros 200–800 nm.
+## Salida
 
-## Modelo
+`output/predictions/<mezcla>/<versión>/secondary/<serie>/<fichero>.root` (+ `summary.csv` por carpeta),
+en fotones por electrón de avalancha:
 
-Poblaciones (reglas `ArCF4` de `config/population_groups.csv`): CF₃ (`NEUTRAL DISS` ≥ 12,9 eV),
-CF₄⁺ (`ION CF3 +` ≥ 15 eV), Ar\*\* (`EXC` ≥ 12 eV), Ar³ʳᵈ (`CHARGE STATE =` ≥ 40 eV) y las
-poblaciones de las líneas IR. Normalización `pre_ne`: poblaciones / n_e por primario, PCHIP en la
-fracción de CF₄ entre ficheros de una serie, y Y = crudo · 15 / (N_norm · n_pe), es decir, fotones
-por electrón de avalancha. En una concentración simulada la interpolación devuelve el propio
-fichero, así que cada fichero se predice por sí solo.
+| Objeto | Contenido |
+|---|---|
+| `hSpectrum` (TH1D) | fotones por bin de 1 nm, 100–1200 nm (integral exacta de las formas) |
+| `hChannels` (TH1D) | un bin con etiqueta por canal |
+| `channels` (TTree) | `name`, `label`, `yield` |
+| `windows` (TTree) | `VUV_100-200nm`, `UV_200-400nm`, `VIS_400-800nm`, `IR_lines`, … |
+| `lines` (TTree) | forma de cada canal: centros, σ, pesos, recorte |
+| `populations` (TTree) | poblaciones de las reglas: cuentas de `hLevels` y por electrón |
+| `meta` (TTree) | modelo, fichero, gases, presión, T, gap, primarios, electrones |
 
-Componentes: CF₃\* visible (directo y por transferencia desde Ar\*\*), CF₃\* UV, CF₄⁺\*, tercer
-continuo del Ar y cinco líneas IR del Ar con su quenching por Ar y CF₄. Formas: CF₃\* G(630, 40),
-CF₃\* UV G(260, 25), CF₄⁺\* 235/290/364 nm, tercer continuo 176–245 nm, líneas IR G(σ = 2,5 nm),
-recortadas a sus ventanas (UV en [200, 400), visible e IR en [400, 800]).
+`figures/<detector>/`: rendimiento por ventana frente a la concentración (puntos = ficheros; líneas =
+poblaciones/n_e interpoladas con PCHIP en la fracción + modelo) y mosaicos de espectros.
+
+ScintillationCascade lee estos ROOT con `python run.py compare kinetic` (`--kinetic-model ArCF4/v1`).
+
+## Normalización
+
+Como en la referencia (receta secundaria "pre_ne"): poblaciones / n_e por primario, interpoladas en
+la fracción de aditivo, y `Y = raw · E_X / (N_norm,ref · n_pe)`. Los factores `E_X` (15 keV en Ar/CF₄,
+12 keV en Ar/N₂) se cancelan con los del propio ajuste, así que
+
+- los bloques ajustados dan `Y = (ecuación con P) / N_norm,ref`, con P = cuentas / electrones de
+  avalancha y `N_norm,ref` = `nnorm_reference` del `model.toml` (la de ArCF4_primary, convención común
+  de la referencia; en ArN2 puede cambiarse por la del propio ajuste);
+- el segundo continuo es absoluto (no lleva normalización ajustada).
 
 ## Estructura
 
 ```
-run.py                 interfaz de línea de comandos
+run.py                     interfaz de línea de comandos
 kinetic/
-  model.py             KineticModel, poblaciones, interpolación, espectro
-  garfield.py          lector de hLevels (catálogos de data/levels/)
-  rootio.py            formato ROOT común con ScintillationCascade
-  figures.py           figuras
-data/
-  parameters/ArCF4/    parámetros ajustados
-  levels/              catálogos de niveles de Garfield
-  ArCF4/secondary/     ficheros de Garfield por detector y presión
+  model.py                 Model (model.toml), reglas de población, predict, interpolate, espectro
+  components.py            bloques físicos: arcf4_visible_uv, ar_ir_lines, n2_second_positive,
+                           ar_second_continuum
+  garfield.py              lector de hLevels (catálogos de data/levels/)
+  rootio.py, figures.py    formato ROOT común y figuras
+models/<mezcla>/v1/        model.toml, parameters/*.csv, README.md   (ver models/README.md)
+data/levels/               catálogos de niveles de Garfield
+data/<mezcla>/secondary/   Garfield por serie (detector y presión, o campo)
 tests/
 ```
+
+Datos: Ar/CF₄ (GEM/THGEM, 3 presiones), Ar/N₂ (campo uniforme 60–90 kV/cm, 1 bar; el fichero
+`ar_0.0_n2_100.0_60.0kVcm…` original está vacío y no se incluye), He/CF₄ (GEM 1 bar, THGEM 1 bar y
+0,3 bar) y Ar/CO₂ (Micromegas de Florian, 2.ª producción, 6 campos, 1 bar).
 
 ```bash
 .venv/bin/python -m unittest discover -s tests
 ```
-
-Los tests comprueban los rendimientos frente a la caché de referencia (GEM 1 bar) y el formato
-ROOT; si `../ScintillationModel_RareGasMixtures` existe, también las poblaciones.

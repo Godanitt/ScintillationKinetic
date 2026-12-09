@@ -5,7 +5,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 DATA = ROOT / "data"
 LEVELS = DATA / "levels"
-PARAMETERS = DATA / "parameters"
+MODELS = ROOT / "models"
 OUTPUT = ROOT / "output"
 PREDICTIONS = OUTPUT / "predictions"
 FIGURES = OUTPUT / "figures"

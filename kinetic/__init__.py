@@ -1,5 +1,5 @@
-"""Ar/CF4 kinetic (fitted) scintillation model on Garfield hLevels files."""
+"""Kinetic (fitted) scintillation models of rare-gas mixtures on Garfield hLevels files."""
 
-from .model import KineticModel, evaluate, file_populations, load_series, spectrum
+from .model import Model, Prediction, available_models, interpolate, load_model, predict
 
-__all__ = ["KineticModel", "evaluate", "file_populations", "load_series", "spectrum"]
+__all__ = ["Model", "Prediction", "available_models", "interpolate", "load_model", "predict"]

@@ -1,0 +1,63 @@
+# Ar/CO2 kinetic model, version 1: Ar2* second continuum only.
+name = "ArCO2/v1"
+description = """
+Ar/CO2 kinetic model: Ar2* second continuum + direct Ar(11.624 eV) line with CO2 quenching. There is
+no fitted Ar/CO2 model (no IR, no CO2/CO2+ emission). Two CO2 coefficients, k_Ar(4s)Q(CO2) and
+k_Ar2*Q(CO2), are still missing in parameters/Ar2nd_continuum.csv: predictions stop until filled.
+"""
+
+[mixture]
+base = "Ar"
+additive = "CO2"
+
+[[populations]]
+name = "Ar_dbleStar"
+gas = "Ar"
+contains = "EXC"
+min_eV = 12.0
+max_eV = 100.0
+
+[[populations]]
+name = "Ar_1s4"          # 11.548 eV metastable (Magboltz text says 1S5)
+gas = "Ar"
+contains = "EXC"
+min_eV = 11.5
+max_eV = 11.586
+
+[[populations]]
+name = "Ar_1s5"          # 11.624 eV resonant (Magboltz text says 1S4)
+gas = "Ar"
+contains = "EXC"
+min_eV = 11.586
+max_eV = 11.7
+
+[[populations]]
+name = "Ar_1s2_1s3"
+gas = "Ar"
+contains = "EXC"
+min_eV = 11.7
+max_eV = 12.0
+
+[components.ar2]
+type = "ar_second_continuum"
+parameters = "parameters/Ar2nd_continuum.csv"
+
+[channels.Ar2_singlet]
+label = "Ar2* second continuum, singlet"
+peaks = [[128.0, 4.2466, 1.0]]
+
+[channels.Ar2_triplet]
+label = "Ar2* second continuum, triplet"
+peaks = [[128.0, 4.2466, 1.0]]
+
+[channels.Ar_1s5_direct]
+label = "Ar(11.624 eV) direct resonance line (106.66 nm)"
+peaks = [[106.662, 0.25, 1.0]]
+
+[windows."VUV_100-200nm"]
+min_nm = 100.0
+max_nm = 200.0
+
+[figures]
+panels = ["VUV_100-200nm"]
+spectra_nm = [[100, 200]]
